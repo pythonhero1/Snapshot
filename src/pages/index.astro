@@ -12,7 +12,7 @@
 <section class="hero"><h1>One URL. <span>Two views.</span></h1><p>See how a webpage looks on desktop and mobile, and download both views as PNGs.</p></section>
 <form class="controls" id="capture">
 <label for="url">Website address</label>
-<div class="row"><input type="url" id="url" placeholder="https://example.com" required><button class="generate">Generate snapshots</button></div>
+<div class="row"><input type="text" id="url" inputmode="url" autocomplete="url" maxlength="2048" placeholder="https://example.com" required><button class="generate">Generate snapshots</button></div>
 <div class="settings"><label for="mode">Capture area <select id="mode"><option value="viewport">Visible screen</option><option value="full">Full page</option></select></label><button type="button" class="secondary" id="sample">Try sample</button></div>
 </form>
 <div class="sectionhead"><h2>Snapshots</h2><p id="status" role="status">Sample previews</p></div>
@@ -20,11 +20,31 @@
 <section class="card"><div class="cardhead"><div><strong>Desktop</strong><small>1440 px viewport</small></div><a class="download" id="desktop-download" download="sample-desktop.png">Download PNG</a></div><div class="stage"><div class="device"><img id="desktop" alt="Desktop preview of the sample site"></div></div></section>
 <section class="card"><div class="cardhead"><div><strong>Mobile</strong><small>390 px viewport</small></div><a class="download" id="mobile-download" download="sample-mobile.png">Download PNG</a></div><div class="stage"><div class="device mobile"><img id="mobile" alt="Mobile preview of the sample site"></div></div></section>
 </div>
-<p class="note">Design preview. Sample captures are available now. Live URL captures require a connected screenshot service.</p>
+<p class="note">Snapshots work with publicly accessible webpages.</p>
 </main>
 <script is:inline>
 const mode = document.querySelector('#mode');
 const status = document.querySelector('#status');
+const form = document.querySelector('#capture');
+const address = document.querySelector('#url');
+const sample = document.querySelector('#sample');
+const generate = form.querySelector('.generate');
+const objects = new Map();
+let showingSample = true;
+
+function showImage(device, source, name, alt, full) {
+  const image = document.getElementById(device);
+  const download = document.getElementById(device + '-download');
+  const previous = objects.get(device);
+  if (previous) URL.revokeObjectURL(previous);
+  if (source.startsWith('blob:')) objects.set(device, source);
+  else objects.delete(device);
+  image.src = source;
+  image.alt = alt;
+  download.href = source;
+  download.download = name;
+  image.closest('.stage').classList.toggle('full', full);
+}
 
 function sampleImage(width, height, mobile, full) {
   const canvas = document.createElement('canvas');
@@ -63,27 +83,85 @@ function sampleImage(width, height, mobile, full) {
 
 function showSample() {
   const full = mode.value === 'full';
-  for (const [id, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
-    const image = document.getElementById(id);
-    const download = document.getElementById(id + '-download');
-    image.src = sampleImage(width, height, id === 'mobile', full);
-    download.href = image.src;
-    download.download = 'fieldwork-' + id + (full ? '-full' : '') + '.png';
-    image.closest('.stage').classList.toggle('full', full);
+  showingSample = true;
+  for (const [device, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
+    showImage(device, sampleImage(width, height, device === 'mobile', full),
+      'fieldwork-' + device + (full ? '-full' : '') + '.png',
+      device + ' preview of the sample site', full);
   }
   status.textContent = full ? 'Full-page sample' : 'Sample previews';
 }
 
-document.querySelector('#sample').addEventListener('click', showSample);
-mode.addEventListener('change', showSample);
-document.querySelector('#capture').addEventListener('submit', event => {
+function requestCapture(url, device, captureMode) {
+  return fetch('/api/screenshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, device, mode: captureMode }),
+    signal: AbortSignal.timeout(50000),
+  });
+}
+
+async function capture(url, device, captureMode) {
+  status.textContent = 'Capturing ' + device + ' view…';
+  let response = await requestCapture(url, device, captureMode);
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get('Retry-After')) || 10;
+    if (seconds > 0 && seconds <= 12) {
+      await response.body?.cancel();
+      status.textContent = 'Waiting for the screenshot service…';
+      await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+      response = await requestCapture(url, device, captureMode);
+    }
+  }
+  if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/png')) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.message || 'The screenshot endpoint is unavailable.');
+  }
+  return response.blob();
+}
+
+sample.addEventListener('click', showSample);
+mode.addEventListener('change', () => {
+  if (showingSample) showSample();
+});
+form.addEventListener('submit', async event => {
   event.preventDefault();
-  status.textContent = 'Live capture is unavailable in this preview.';
+  if (generate.disabled) return;
+
+  const value = address.value.trim();
+  const url = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || !url.hostname.includes('.')) {
+    status.textContent = 'Enter a public website address, such as example.com.';
+    return;
+  }
+
+  const captureMode = mode.value;
+  const full = captureMode === 'full';
+  generate.disabled = address.disabled = mode.disabled = sample.disabled = true;
+  form.setAttribute('aria-busy', 'true');
+  try {
+    const desktop = await capture(url.href, 'desktop', captureMode);
+    const mobile = await capture(url.href, 'mobile', captureMode);
+    for (const [device, blob] of [['desktop', desktop], ['mobile', mobile]]) {
+      showImage(device, URL.createObjectURL(blob),
+        url.hostname + '-' + device + (full ? '-full' : '') + '.png',
+        device + ' screenshot of ' + url.hostname, full);
+    }
+    showingSample = false;
+    status.textContent = 'Snapshots ready';
+  } catch (error) {
+    status.textContent = error.name === 'TimeoutError'
+      ? 'Capture timed out. Try again.'
+      : error.message;
+  } finally {
+    generate.disabled = address.disabled = mode.disabled = sample.disabled = false;
+    form.removeAttribute('aria-busy');
+  }
 });
 showSample();
 </script>
 </body>
 <style is:global>
-*{box-sizing:border-box}body{margin:0;background:#0c1017;color:#f3f6fd;font:1rem system-ui,sans-serif}header{border-bottom:1px solid #252c39}header>div,main{max-width:70rem;margin:auto;padding-inline:1.5rem}header>div{display:flex;align-items:center;gap:.65rem;height:4.3rem;font-weight:750}.mark{background:#aaf4cd;color:#10231b;display:grid;place-items:center;width:2rem;height:2rem;border-radius:.55rem}main{padding-bottom:3rem}.hero{padding-block:3.5rem 1.7rem;background:radial-gradient(ellipse at 8% 0%,#142b28,transparent 65%)}h1{font-size:clamp(2.5rem,6.4vw,4.7rem);letter-spacing:-.065em;line-height:1;margin:0;max-width:14ch}h1 span{color:#aaf4cd}p{color:#adb8cb;line-height:1.55}.hero p{max-width:42ch}.controls,.card{background:#141a24;border:1px solid #293345;border-radius:1rem}.controls{padding:1.15rem}.controls>label{display:block;font-weight:650;margin-bottom:.55rem}.row{display:flex;gap:.6rem}input,button,select{font:inherit}input[type=url]{background:#0c1017;border:1px solid #3b4658;border-radius:.6rem;flex:1;min-width:0;padding:.8rem;color:inherit}button,select,a.download{cursor:pointer;border-radius:.55rem;padding:.75rem 1rem}.generate{background:#aaf4cd;color:#10231b;border:0;font-weight:750}.settings,.cardhead,.sectionhead{display:flex;align-items:center;justify-content:space-between;gap:.75rem}.settings{margin-top:.75rem;flex-wrap:wrap}select,.secondary,a.download{border:1px solid #3b4658;color:inherit;background:#1a2230;text-decoration:none}select,.secondary,a.download{font-size:.875rem;padding:.55rem .75rem}button:hover,a:hover{filter:brightness(1.14)}:focus-visible{outline:2px solid #aaf4cd;outline-offset:3px}#status{margin:0;min-height:1.5em;font-size:.9rem}.sectionhead{margin-top:1.8rem}h2{font-size:1.35rem}.muted,small{color:#adb8cb}.grid{display:grid;grid-template-columns:1.65fr 1fr;gap:1rem}.card{overflow:hidden;min-width:0}.cardhead{padding:.9rem 1rem}.cardhead small{display:block;margin-top:.18rem}.stage{height:21rem;padding:1rem;display:grid;place-items:center;background-color:#0e1420;background-image:radial-gradient(#30394b 1px,transparent 1px);background-size:16px 16px;overflow:auto}.device{background:#242e3f;padding:.35rem;border-radius:.7rem;width:min(100%,35rem);box-shadow:0 12px 32px #0008}.mobile{width:9rem;border-radius:1rem}.device img{display:block;width:100%;height:auto;max-height:18rem;object-fit:contain;background:#172b27;border-radius:.45rem}.stage.full{place-items:start center}.stage.full img{max-height:none}.note{font-size:.875rem}@media(max-width:650px){header>div,main{padding-inline:1rem}.grid{grid-template-columns:1fr}.row{flex-direction:column}.hero{padding-top:2.5rem}.stage{height:17rem}.device img{max-height:14rem}}
+*{box-sizing:border-box}body{margin:0;background:#0c1017;color:#f3f6fd;font:1rem system-ui,sans-serif}header{border-bottom:1px solid #252c39}header>div,main{max-width:70rem;margin:auto;padding-inline:1.5rem}header>div{display:flex;align-items:center;gap:.65rem;height:4.3rem;font-weight:750}.mark{background:#aaf4cd;color:#10231b;display:grid;place-items:center;width:2rem;height:2rem;border-radius:.55rem}main{padding-bottom:3rem}.hero{padding-block:3.5rem 1.7rem;background:radial-gradient(ellipse at 8% 0%,#142b28,transparent 65%)}h1{font-size:clamp(2.5rem,6.4vw,4.7rem);letter-spacing:-.065em;line-height:1;margin:0;max-width:14ch}h1 span{color:#aaf4cd}p{color:#adb8cb;line-height:1.55}.hero p{max-width:42ch}.controls,.card{background:#141a24;border:1px solid #293345;border-radius:1rem}.controls{padding:1.15rem}.controls>label{display:block;font-weight:650;margin-bottom:.55rem}.row{display:flex;gap:.6rem}input,button,select{font:inherit}input[inputmode=url]{background:#0c1017;border:1px solid #3b4658;border-radius:.6rem;flex:1;min-width:0;padding:.8rem;color:inherit}button,select,a.download{cursor:pointer;border-radius:.55rem;padding:.75rem 1rem}.generate{background:#aaf4cd;color:#10231b;border:0;font-weight:750}.settings,.cardhead,.sectionhead{display:flex;align-items:center;justify-content:space-between;gap:.75rem}.settings{margin-top:.75rem;flex-wrap:wrap}select,.secondary,a.download{border:1px solid #3b4658;color:inherit;background:#1a2230;text-decoration:none}select,.secondary,a.download{font-size:.875rem;padding:.55rem .75rem}button:disabled{opacity:.65;cursor:wait}button:hover,a:hover{filter:brightness(1.14)}:focus-visible{outline:2px solid #aaf4cd;outline-offset:3px}#status{margin:0;min-height:1.5em;font-size:.9rem}.sectionhead{margin-top:1.8rem}h2{font-size:1.35rem}.muted,small{color:#adb8cb}.grid{display:grid;grid-template-columns:1.65fr 1fr;gap:1rem}.card{overflow:hidden;min-width:0}.cardhead{padding:.9rem 1rem}.cardhead small{display:block;margin-top:.18rem}.stage{height:21rem;padding:1rem;display:grid;place-items:center;background-color:#0e1420;background-image:radial-gradient(#30394b 1px,transparent 1px);background-size:16px 16px;overflow:auto}.device{background:#242e3f;padding:.35rem;border-radius:.7rem;width:min(100%,35rem);box-shadow:0 12px 32px #0008}.mobile{width:9rem;border-radius:1rem}.device img{display:block;width:100%;height:auto;max-height:18rem;object-fit:contain;background:#172b27;border-radius:.45rem}.stage.full{place-items:start center}.stage.full img{max-height:none}.note{font-size:.875rem}@media(max-width:650px){header>div,main{padding-inline:1rem}.grid{grid-template-columns:1fr}.row{flex-direction:column}.hero{padding-top:2.5rem}.stage{height:17rem}.device img{max-height:14rem}}
 </style>
 </html>
