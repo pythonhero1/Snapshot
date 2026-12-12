@@ -69,6 +69,21 @@ const canonical = 'https://snapshot-adc.pages.dev/';
       </div>
     </section>
 
+    <section class="mockup" aria-labelledby="mockup-title">
+      <div class="mockup-header">
+        <div>
+          <h2 id="mockup-title">Device mockup</h2>
+          <p>Preview both screenshots in a laptop and phone template.</p>
+        </div>
+        <button type="button" id="mockup-download" disabled>Download mockup PNG</button>
+      </div>
+      <div class="mockup-stage">
+        <canvas id="mockup-canvas" width="1800" height="1120" role="img" aria-label="Desktop and mobile screenshots in a laptop and phone mockup"></canvas>
+      </div>
+      <p class="mockup-note">The mockup shows the top of each page. Download full-length captures from the Snapshots section.</p>
+      <p id="mockup-status" role="status"></p>
+    </section>
+
     <section id="how-to" class="guide" aria-labelledby="guide-title">
       <h2 id="guide-title">How to generate snapshots</h2>
       <ol class="steps">
@@ -97,6 +112,102 @@ const sample = document.querySelector('#sample');
 const generate = form.querySelector('.generate');
 const objects = new Map();
 let showingSample = true;
+const mockup = document.querySelector('#mockup-canvas');
+const mockupDownload = document.querySelector('#mockup-download');
+const mockupStatus = document.querySelector('#mockup-status');
+let mockupVersion = 0;
+let mockupName = 'fieldwork-mockup.png';
+
+function roundedRect(ctx, x, y, width, height, radius, fill) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function screen(ctx, image, x, y, width, height, radius) {
+  // Preserve proportions and keep the top of tall captures visible in the frame.
+  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+  const imageWidth = image.naturalWidth * scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, radius);
+  ctx.clip();
+  ctx.drawImage(image, x + (width - imageWidth) / 2, y, imageWidth, image.naturalHeight * scale);
+  ctx.restore();
+}
+
+function drawMockup(desktop, mobile) {
+  const ctx = mockup.getContext('2d');
+  if (!ctx) throw new Error('Canvas is unavailable');
+  ctx.clearRect(0, 0, mockup.width, mockup.height);
+
+  const metal = ctx.createLinearGradient(120, 0, 1460, 0);
+  metal.addColorStop(0, '#6b7481');
+  metal.addColorStop(.08, '#d7dce3');
+  metal.addColorStop(.48, '#a5aeb9');
+  metal.addColorStop(.92, '#e3e7ed');
+  metal.addColorStop(1, '#69727f');
+
+  roundedRect(ctx, 160, 158, 1250, 800, 49, metal);
+  roundedRect(ctx, 165, 163, 1240, 790, 45, '#151920');
+  roundedRect(ctx, 173, 171, 1224, 774, 39, '#080a0e');
+  screen(ctx, desktop, 193, 188, 1184, 740, 19);
+  roundedRect(ctx, 779, 174, 12, 6, 3, '#3c4652');
+
+  const edge = ctx.createLinearGradient(0, 930, 0, 982);
+  edge.addColorStop(0, '#eef1f6');
+  edge.addColorStop(.44, '#b5bdc8');
+  edge.addColorStop(1, '#424951');
+  roundedRect(ctx, 74, 930, 1430, 52, [5, 5, 31, 31], edge);
+  roundedRect(ctx, 690, 930, 193, 18, [0, 0, 13, 13], '#717b89');
+
+  ctx.save();
+  ctx.shadowColor = '#0007';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 10;
+  roundedRect(ctx, 1290, 298, 357, 733, 63, metal);
+  ctx.restore();
+  roundedRect(ctx, 1295, 303, 347, 723, 59, '#11151a');
+  roundedRect(ctx, 1302, 310, 333, 709, 53, '#07090c');
+  screen(ctx, mobile, 1313, 321, 311, 674, 44);
+  roundedRect(ctx, 1437, 333, 63, 14, 7, '#0a0b0e');
+}
+
+async function updateMockup(hostname) {
+  const version = ++mockupVersion;
+  mockupDownload.disabled = true;
+  mockupStatus.textContent = '';
+  const desktop = document.getElementById('desktop');
+  const mobile = document.getElementById('mobile');
+  try {
+    await Promise.all([desktop.decode(), mobile.decode()]);
+    if (version !== mockupVersion) return;
+    drawMockup(desktop, mobile);
+    mockupName = hostname + '-mockup.png';
+    mockupDownload.disabled = false;
+  } catch {
+    if (version === mockupVersion) mockupStatus.textContent = 'The device mockup could not be prepared.';
+  }
+}
+
+mockupDownload.addEventListener('click', () => {
+  const filename = mockupName;
+  mockup.toBlob(blob => {
+    if (!blob) {
+      mockupStatus.textContent = 'The mockup could not be saved. Try again.';
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }, 'image/png');
+});
 
 function showImage(device, source, name, alt, full) {
   const image = document.getElementById(device);
@@ -156,6 +267,7 @@ function showSample() {
       device + ' preview of the sample site', full);
   }
   status.textContent = full ? 'Full-page sample' : 'Sample previews';
+  updateMockup('fieldwork');
 }
 
 function requestCapture(url, device, captureMode) {
@@ -215,6 +327,7 @@ form.addEventListener('submit', async event => {
     }
     showingSample = false;
     status.textContent = 'Snapshots ready';
+    updateMockup(url.hostname);
   } catch (error) {
     status.textContent = error.name === 'TimeoutError'
       ? 'Capture timed out. Try again.'
@@ -275,6 +388,20 @@ button:disabled { opacity: .65; cursor: wait; }
 .device img { display: block; width: 100%; height: auto; max-height: 20rem; object-fit: contain; border-radius: .45rem; }
 .stage.full { place-items: start center; }
 .stage.full img { max-height: none; }
+.mockup {
+  margin-top: clamp(2rem, 5vw, 3.5rem);
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--panel);
+}
+.mockup-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .85rem 1.5rem; }
+.mockup-header p { margin: .35rem 0 0; }
+#mockup-download { color: var(--mint); font-weight: 700; }
+.mockup-stage { margin-top: 1rem; border: 1px solid var(--line); border-radius: .75rem; background: radial-gradient(ellipse at 40% 55%, #344559, #141c2a 75%); }
+.mockup-stage canvas { display: block; width: 100%; height: auto; }
+.mockup-note, #mockup-status { margin: .65rem 0 0; font-size: .875rem; }
+#mockup-status:empty { display: none; }
 .guide, .faq { margin-top: clamp(2.5rem, 7vw, 5rem); }
 .guide { scroll-margin-top: 1rem; }
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin: 1rem 0; padding: 0; list-style: none; counter-reset: steps; }
